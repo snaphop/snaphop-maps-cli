@@ -224,7 +224,7 @@ func TestTheControlPlanesRefusals(t *testing.T) {
 		hint   string
 	}{
 		{gatewayError(http.StatusUnauthorized, "TOKEN_INVALID", "API token is invalid, expired, or revoked"), "API_KEY_INVALID", "create a new API token"},
-		{gatewayError(http.StatusForbidden, "SCOPE_DENIED", "Token has no scopes for this product"), "SCOPE_DENIED", "maps:workspace:write"},
+		{gatewayError(http.StatusForbidden, "SCOPE_DENIED", "Token has no scopes for this product"), "SCOPE_DENIED", "may not have SnapHop Maps"},
 		{gatewayError(http.StatusForbidden, "WORKSPACE_FORBIDDEN", "Token is not authorized for this workspace"), "WORKSPACE_FORBIDDEN", "maps:workspace:read"},
 	}
 	for _, tc := range cases {
@@ -315,6 +315,118 @@ func TestTheMovedToolsLeaveThePlatformsTools(t *testing.T) {
 		_, moved := movedTools[cmd.Tool]
 		if cmd.LegacyOnly != moved || (moved && !strings.Contains(cmd.Description, "MOVED_TO_DASHBOARD")) {
 			t.Errorf("%s: legacyOnly %v", cmd.Name, cmd.LegacyOnly)
+		}
+	}
+}
+
+func TestATokenNeverGoesToSnapHopMapsOwnHost(t *testing.T) {
+	t.Parallel()
+	for _, address := range []string{"https://maps.snaphop.ai/mcp", "https://maps.snaphop.ai.", "https://maps.snaphop.ai:443",
+		"HTTPS://MAPS.SNAPHOP.AI", "https://Maps.SnapHop.AI./mcp/"} {
+		t.Run(address, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, nil)
+			h.vars["SNAPHOP_TOKEN"], h.vars["SNAPHOP_MAPS_URL"] = controlPlaneToken, address
+			if out := h.run("credentials").success(t); out["keySource"] != "none" || out["controlPlane"] != false {
+				t.Fatalf("credentials = %v", out)
+			}
+			// The SnapHop Maps API key goes there instead.
+			h.vars["SNAPHOP_MAPS_API_KEY"] = "shk_legacy_key"
+			if out := h.run("credentials").success(t); out["keySource"] != "environment" {
+				t.Fatalf("credentials = %v", out)
+			}
+		})
+	}
+	for address, legacy := range map[string]bool{"https://maps.snaphop.ai": true, ControlPlaneURL: false,
+		"https://maps.snaphop.ai.example.com": false, "http://localhost:8084": false, "%": false} {
+		if legacyHost(address) != legacy {
+			t.Errorf("legacyHost(%q) = %v", address, !legacy)
+		}
+	}
+}
+
+func TestOnlyTheControlPlanesTokenRefusalsAreAboutTheToken(t *testing.T) {
+	t.Parallel()
+	correlated := func(a answer) answer {
+		if a.header == nil {
+			a.header = http.Header{}
+		}
+		a.header.Set("X-SnapHop-Correlation-Id", "req_7f3a")
+		return a
+	}
+	cases := []struct {
+		name   string
+		answer answer
+		exit   int
+		code   string
+		hint   string
+		known  bool
+	}{
+		{"token required", gatewayError(http.StatusUnauthorized, "TOKEN_REQUIRED", "An API token is required"), exitRefused, "TOKEN_REQUIRED", tokenHint, false},
+		{"assertion expired", answer{status: http.StatusUnauthorized, body: `{"error":"ASSERTION_EXPIRED"}`}, exitTransport, "ASSERTION_EXPIRED", "Try again", true},
+		{"assertion replayed", answer{status: http.StatusUnauthorized, body: `{"error":"ASSERTION_REPLAYED"}`}, exitTransport, "ASSERTION_REPLAYED", "Try again", true},
+		{"another code", gatewayError(http.StatusUnauthorized, "SESSION_ENDED", "Ended"), exitTransport, "SESSION_ENDED", "Try again", true},
+		{"a sentence", answer{status: http.StatusUnauthorized, body: `{"error":"Not allowed here"}`}, exitTransport, "HTTP_401", "Try again", true},
+		{"signing unavailable", gatewayError(http.StatusServiceUnavailable, "SIGNING_UNAVAILABLE", "The gateway cannot sign requests"), exitTransport, "SIGNING_UNAVAILABLE", "did not pass the request on", true},
+		{"upstream busy", gatewayError(http.StatusServiceUnavailable, "UPSTREAM_BUSY", "The product is busy. Try again shortly."), exitTransport, "UPSTREAM_BUSY", "did not pass the request on", true},
+		{"product not found", gatewayError(http.StatusNotFound, "PRODUCT_NOT_FOUND", "Unknown product"), exitTransport, "PRODUCT_NOT_FOUND", ControlPlaneURL, true},
+		{"route not found", gatewayError(http.StatusNotFound, "NOT_FOUND", "Unknown gateway route"), exitTransport, "NOT_FOUND", ControlPlaneURL, true},
+		{"another refusal", answer{status: http.StatusBadRequest, body: "bad"}, exitTransport, "HTTP_400", ControlPlaneURL, true},
+		{"unreadable", answer{status: http.StatusOK, body: "<html>"}, exitTransport, "INVALID_RESPONSE", ControlPlaneURL, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, h := behindTheControlPlane(t, func(request) answer { return correlated(tc.answer) })
+			p := h.run("list-maps").failure(t, tc.exit, tc.code)
+			if !strings.Contains(p.Hint, tc.hint) || p.CorrelationID != "req_7f3a" || strings.Contains(p.Hint, DefaultURL) {
+				t.Fatalf("error %+v", p)
+			}
+			if tc.exit == exitTransport && (p.OutcomeKnown == nil || *p.OutcomeKnown != tc.known) {
+				t.Fatalf("outcomeKnown %v", p.OutcomeKnown)
+			}
+		})
+	}
+	// A 503 the control plane did not name may have been carried out.
+	_, h := behindTheControlPlane(t, func(request) answer { return answer{status: http.StatusServiceUnavailable} })
+	if p := h.run("list-maps").failure(t, exitTransport, "HTTP_503"); *p.OutcomeKnown {
+		t.Fatalf("error %+v", p)
+	}
+}
+
+func TestARefusalCarriesItsCorrelationID(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		`{"error": {"code": "MAP_NOT_FOUND", "message": "No such map"}}`:                            "req_1",
+		`{"error": {"code": "MAP_NOT_FOUND", "message": "No such map", "correlationId": "theirs"}}`: "theirs",
+	}
+	for body, want := range cases {
+		_, h := behindTheControlPlane(t, func(request) answer {
+			var structured any
+			_ = json.Unmarshal([]byte(body), &structured)
+			a := refusal(structured)
+			a.header = http.Header{"X-Snaphop-Correlation-Id": {"req_1"}}
+			return a
+		})
+		if p := h.run("get-map", "m1").failure(t, exitRefused, "MAP_NOT_FOUND"); p.CorrelationID != want {
+			t.Fatalf("correlationId %q, want %q", p.CorrelationID, want)
+		}
+	}
+	_, h := behindTheControlPlane(t, func(request) answer {
+		a := refusal("no")
+		a.header = http.Header{"X-Snaphop-Correlation-Id": {"req_2"}}
+		return a
+	})
+	if p := h.run("get-map", "m1").failure(t, exitRefused, "REFUSED"); p.CorrelationID != "req_2" {
+		t.Fatalf("error %+v", p)
+	}
+}
+
+func TestAPartOfATokenIsRedacted(t *testing.T) {
+	t.Parallel()
+	for _, part := range []string{"sh_Ab3_x-9Z_Qw7-Qw7-", "sh_Ab3_x-9Z_Qw7-Qw7-Qw7-Qw7-Qw7"} {
+		if got := keyShape.ReplaceAllString("token "+part+" end", "[REDACTED]"); got != "token [REDACTED] end" {
+			t.Errorf("%q redacted as %q", part, got)
 		}
 	}
 }

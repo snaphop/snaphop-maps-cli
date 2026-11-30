@@ -50,8 +50,16 @@ write it into a file or put it on a command line.
   there, as `hint` says.
 - If `$SNAPHOP_MAPS_URL` or `--url` names https://maps.snaphop.ai, leave it out: the token is only sent to the
   service the environment names for it.
-- `API_KEY_INVALID` means the token is unknown, expired or revoked: ask the user for a new one. `SCOPE_DENIED` or
-  `WORKSPACE_FORBIDDEN` means it lacks SnapHop Maps' scopes: ask for one with `maps:workspace:write`.
+- `API_KEY_INVALID` (exit 3) means the control plane refused the token as unknown, expired or revoked, and
+  `TOKEN_REQUIRED` that it got none: ask the user for a new one. Any other 401, such as `ASSERTION_EXPIRED` (exit
+  4), is not about the token: nothing was carried out, so try again, and if it repeats, tell the user, with
+  `correlationId`. Never ask for a new token because of it.
+- `SCOPE_DENIED` or `WORKSPACE_FORBIDDEN` means the token lacks SnapHop Maps' scopes, or the workspace does not
+  have SnapHop Maps: ask the user to check on the dashboard, and for a token with `maps:workspace:write`.
+- `SIGNING_UNAVAILABLE` or `UPSTREAM_BUSY` (exit 4, `outcomeKnown` true): nothing was carried out. Wait and try
+  again.
+- `--api-key` with `$SNAPHOP_TOKEN` set goes to https://mcp.snaphop.ai/maps too, where a SnapHop Maps API key is
+  refused.
 
 ## Make a map
 
@@ -208,8 +216,10 @@ Refusals you will meet:
   again. Ask the user for a SnapHop API token, as `hint` and [With a SnapHop API token](#with-a-snaphop-api-token) say.
 - `MOVED_TO_DASHBOARD` (exit 2): that command has no tool behind the control plane, and nothing was sent. Tell the
   user what to do on https://dash.snaphop.ai, as `hint` says.
-- `SCOPE_DENIED` or `WORKSPACE_FORBIDDEN`: the token cannot reach SnapHop Maps in its workspace. Ask the user for one
-  with `maps:workspace:write`.
+- `SCOPE_DENIED` or `WORKSPACE_FORBIDDEN`: the token cannot reach SnapHop Maps in its workspace, or the workspace
+  does not have SnapHop Maps. Ask the user to check on https://dash.snaphop.ai, and for a token with
+  `maps:workspace:write`.
+- An error with `correlationId` names the request to SnapHop: give it to the user when you report a failure.
 - `HTTP_401` (exit 4) is a refusal from something other than the service, such as a proxy. It says nothing about the
   key: never register again or replace the key because of it. Check `--url` and try again.
 

@@ -125,7 +125,10 @@ snaphop-maps list-maps
 With `$SNAPHOP_TOKEN` set, and neither `--url` nor `$SNAPHOP_MAPS_URL`, commands go to
 `https://mcp.snaphop.ai/maps`, in the token's workspace. Every map command works as before. The commands for the
 tools that moved answer `MOVED_TO_DASHBOARD` without sending anything, and say what to do on the dashboard.
-A token is revoked, and a new one created, on the same page.
+A token is revoked, and a new one created, on the same page. `--api-key` follows the same service: with
+`$SNAPHOP_TOKEN` set, a SnapHop Maps API key given with `--api-key` goes to `https://mcp.snaphop.ai/maps` and is
+refused there. An error behind the control plane carries `correlationId`, the control plane's name for the request,
+to give SnapHop in a report. `$SNAPHOP_TOKEN` is a SnapHop-wide name, but this CLI binds it to `$SNAPHOP_MAPS_URL`.
 
 After the move, a SnapHop Maps API key gets `API_MOVED` (exit status 3) from `https://maps.snaphop.ai`, with a
 hint to do the above. The CLI never sends the key, or anything else, to the new address by itself.

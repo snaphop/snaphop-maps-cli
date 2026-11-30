@@ -59,10 +59,11 @@ var errInputTooLarge = errors.New("larger than 8 MiB")
 const minRedacted = 8
 
 // keyShape is what a SnapHop key looks like, sh_agent_ and 43 more characters, or enough of one to
-// matter, or a control plane API token, sh_, an 8-character prefix, _ and a 43-character secret: a key
+// matter, or a control plane API token, sh_, an 8-character prefix, _ and a 43-character secret, or
+// enough of its secret to matter: a key
 // this run was never told of, such as one typed where a command's name goes, is still taken out of
 // standard error.
-var keyShape = regexp.MustCompile(`sh_[a-z]+_[A-Za-z0-9_-]{8,}|sh_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{43}`)
+var keyShape = regexp.MustCompile(`sh_[a-z]+_[A-Za-z0-9_-]{8,}|sh_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{8,}`)
 
 // Env is everything a run reads from and writes to, so that tests can supply their own.
 type Env struct {
@@ -93,7 +94,9 @@ type Problem struct {
 	Status       int             `json:"status,omitempty"`
 	RetryAfter   string          `json:"retryAfter,omitempty"`
 	OutcomeKnown *bool           `json:"outcomeKnown,omitempty"`
-	Detail       json.RawMessage `json:"detail,omitempty"`
+	// CorrelationID is the control plane's name for the request, to give in a report.
+	CorrelationID string          `json:"correlationId,omitempty"`
+	Detail        json.RawMessage `json:"detail,omitempty"`
 }
 
 type invocation struct {
@@ -634,10 +637,18 @@ func (inv *invocation) environmentService() string {
 // address, which takes no token: the SnapHop Maps API key goes there instead.
 func (inv *invocation) tokenService() string {
 	service, _ := serviceURL(inv.first(inv.env.Getenv("SNAPHOP_MAPS_URL"), ControlPlaneURL), "$SNAPHOP_MAPS_URL")
-	if service == DefaultURL {
+	if legacyHost(service) {
 		return ""
 	}
 	return service
+}
+
+// legacyHost says whether an address is on SnapHop Maps' own host, whatever its case, port, path or
+// trailing dot: that host takes no control plane token.
+func legacyHost(service string) bool {
+	u, err := url.Parse(service)
+	legacy, _ := url.Parse(DefaultURL)
+	return err == nil && strings.TrimSuffix(strings.ToLower(u.Hostname()), ".") == legacy.Hostname()
 }
 
 // client speaks to the service's MCP server. It sends no Origin header, as no browser is involved: the
@@ -746,7 +757,7 @@ func (inv *invocation) callTool(tool string, arguments map[string]any) int {
 		return inv.transport(failure, tool)
 	}
 	if result.IsError {
-		return inv.refused(result.Structured, tool)
+		return inv.refused(result, tool)
 	}
 	// An answer that carries no key is not one this program can read: the account may have been
 	// opened, or its key replaced, without the key reaching here. The answer is read once, for a key and
@@ -913,29 +924,40 @@ func (inv *invocation) redactText(text string) string {
 
 // transport reports a failed exchange, saying what repeating the request would do.
 func (inv *invocation) transport(failure *mcp.Error, tool string) int {
-	// The service's security chain refuses a header's unknown, expired or revoked key before any tool
-	// sees it, with a JSON error: a refusal like the tools' own, and nothing was carried out. Without a
-	// key sent, or without that body, a 401 comes from something else, and says nothing of the key.
-	if failure.Status == http.StatusUnauthorized && inv.header && failure.FromService {
-		problem := Problem{
-			Code:    "API_KEY_INVALID",
-			Message: "The service refused the API key: it is unknown, expired or revoked (" + failure.Message + ").",
-			Hint:    inv.refusalHint("API_KEY_INVALID"),
-			Status:  failure.Status,
-		}
-		if inv.controlPlane() {
+	cp := inv.controlPlane()
+	report := func(problem Problem, code int) int {
+		problem.CorrelationID = failure.CorrelationID
+		inv.report(problem)
+		return code
+	}
+	// Behind the control plane, only its own TOKEN_INVALID and TOKEN_REQUIRED are about the token. Any other
+	// 401 there, such as a product's ASSERTION_EXPIRED, is the request's, not the token's (below).
+	if cp && failure.Status == http.StatusUnauthorized && failure.FromService && (failure.Code == "TOKEN_INVALID" || failure.Code == "TOKEN_REQUIRED") {
+		problem := Problem{Code: failure.Code, Message: "The control plane asks for an API token (" + failure.Message + ").", Hint: tokenHint, Status: failure.Status}
+		if failure.Code == "TOKEN_INVALID" && inv.header {
+			problem.Code = "API_KEY_INVALID"
 			problem.Message = "The control plane refused the API token: it is unknown, expired or revoked (" + failure.Message + ")."
 			problem.Hint = "Ask the user to create a new API token for the workspace on " + DashboardURL +
 				" (API tokens), and set $SNAPHOP_TOKEN to it. A SnapHop Maps API key does not work here."
 		}
-		inv.report(problem)
-		return exitRefused
+		return report(problem, exitRefused)
+	}
+	// The service's security chain refuses a header's unknown, expired or revoked key before any tool
+	// sees it, with a JSON error: a refusal like the tools' own, and nothing was carried out. Without a
+	// key sent, or without that body, a 401 comes from something else, and says nothing of the key.
+	if !cp && failure.Status == http.StatusUnauthorized && inv.header && failure.FromService {
+		return report(Problem{
+			Code:    "API_KEY_INVALID",
+			Message: "The service refused the API key: it is unknown, expired or revoked (" + failure.Message + ").",
+			Hint:    inv.refusalHint("API_KEY_INVALID"),
+			Status:  failure.Status,
+		}, exitRefused)
 	}
 	// SnapHop Maps' own API and MCP server moved behind the control plane. The answer is the same with or
 	// without a key, and no key is ever redirected, so none is sent anywhere else: the user makes a token.
 	if failure.Code == "API_MOVED" && failure.FromService {
 		detail, _ := json.Marshal(map[string]string{"mcpUrl": ControlPlaneURL, "tokens": DashboardURL})
-		inv.report(Problem{
+		return report(Problem{
 			Code:    "API_MOVED",
 			Message: failure.Message,
 			Hint: "SnapHop Maps' MCP server is now at " + ControlPlaneURL + ", and takes an API token instead of a SnapHop Maps API key. " +
@@ -943,19 +965,23 @@ func (inv *invocation) transport(failure *mcp.Error, tool string) int {
 				"and $SNAPHOP_MAPS_URL if it names " + DefaultURL + ". Do not register again: no SnapHop Maps API key works any more.",
 			Status: failure.Status,
 			Detail: detail,
-		})
-		return exitRefused
+		}, exitRefused)
 	}
-	// The control plane refuses a token for another workspace, or one without SnapHop Maps' scopes.
+	// The control plane refuses a token for another workspace, or one without SnapHop Maps' scopes, or one
+	// whose workspace does not have SnapHop Maps.
 	if (failure.Code == "SCOPE_DENIED" || failure.Code == "WORKSPACE_FORBIDDEN") && failure.FromService {
-		inv.report(Problem{
+		return report(Problem{
 			Code:    failure.Code,
 			Message: failure.Message + ".",
-			Hint: "Nothing was carried out. The API token cannot reach SnapHop Maps in its workspace. Ask the user to create one on " +
-				DashboardURL + " with maps:workspace:read, or maps:workspace:write to create, change and publish maps, and set $SNAPHOP_TOKEN to it.",
+			Hint: "Nothing was carried out. The API token cannot reach SnapHop Maps in its workspace: it may lack SnapHop Maps' scopes, or the " +
+				"workspace may not have SnapHop Maps. Ask the user to check on " + DashboardURL + " that the workspace has SnapHop Maps, and to " +
+				"create a token there with maps:workspace:read, or maps:workspace:write to create, change and publish maps, and set $SNAPHOP_TOKEN to it.",
 			Status: failure.Status,
-		})
-		return exitRefused
+		}, exitRefused)
+	}
+	service := DefaultURL
+	if cp {
+		service = ControlPlaneURL
 	}
 	known := failure.OutcomeKnown()
 	problem := Problem{Code: failure.Code, Message: failure.Message, Status: failure.Status, RetryAfter: failure.RetryAfter, OutcomeKnown: &known}
@@ -963,21 +989,32 @@ func (inv *invocation) transport(failure *mcp.Error, tool string) int {
 	case !known:
 		problem.Hint = repeatHint(tool)
 		if failure.Code == "INVALID_RESPONSE" {
-			problem.Hint += " The answer was not one this program can read: check that --url names a SnapHop Maps service, such as " + DefaultURL + "."
+			problem.Hint += " The answer was not one this program can read: check that --url names a SnapHop Maps service, such as " + service + "."
 		}
 	case failure.Code == "EDGE_CHALLENGE":
 		problem.Hint = "Repeating will not help. Report it to SnapHop at security@snaphop.com or through the repository's issues."
 	case failure.Status == http.StatusTooManyRequests:
 		problem.Hint = "Wait and try again later" + retryAfter(failure.RetryAfter) + "."
+	case failure.Code == "SIGNING_UNAVAILABLE" || failure.Code == "UPSTREAM_BUSY":
+		problem.Hint = "Nothing was carried out: the control plane did not pass the request on. Wait and try again shortly" + retryAfter(failure.RetryAfter) + "."
+	case cp && failure.Status == http.StatusUnauthorized && failure.FromService:
+		// The control plane took the token, but the request was refused on its way to SnapHop Maps.
+		if failure.Reason != "" {
+			problem.Code = failure.Reason
+		}
+		problem.Hint = "Nothing was carried out, and the API token may be good: the request was refused after the control plane took it. " +
+			"Try again. If it repeats, report it to SnapHop with correlationId. Do not ask for a new token because of this answer."
 	case failure.Status == http.StatusUnauthorized && inv.header:
 		problem.Hint = "Something other than the service refused the request before the service saw the key, so the key may be good. " +
 			"Check that --url names a SnapHop Maps service and that no proxy in between asks for its own sign-in, then try again. " +
 			"Do not register again or replace the key because of this answer: registering would replace the kept key."
+	case cp && (failure.Code == "PRODUCT_NOT_FOUND" || failure.Code == "NOT_FOUND"):
+		problem.Hint = "Nothing was carried out. The control plane has no SnapHop Maps at this address: leave out --url and $SNAPHOP_MAPS_URL, " +
+			"or set it to " + ControlPlaneURL + ", with $SNAPHOP_TOKEN holding the token."
 	default:
-		problem.Hint = "Nothing was carried out. Check that --url names a SnapHop Maps service, such as " + DefaultURL + "."
+		problem.Hint = "Nothing was carried out. Check that --url names a SnapHop Maps service, such as " + service + "."
 	}
-	inv.report(problem)
-	return exitTransport
+	return report(problem, exitTransport)
 }
 
 func retryAfter(value string) string {
@@ -1079,13 +1116,14 @@ func (inv *invocation) refusalHint(code string) string {
 
 // refused reports a tool's refusal as the service gave it, every field included, with this program's
 // next step for its code when it has one, and otherwise the service's own.
-func (inv *invocation) refused(structured json.RawMessage, tool string) int {
+func (inv *invocation) refused(result mcp.ToolResult, tool string) int {
+	structured := result.Structured
 	var answer struct {
 		Error map[string]json.RawMessage `json:"error"`
 	}
 	var code string
 	if json.Unmarshal(structured, &answer) != nil || json.Unmarshal(answer.Error["code"], &code) != nil || code == "" {
-		inv.report(Problem{Code: "REFUSED", Message: "The service refused the request.", Detail: structured})
+		inv.report(Problem{Code: "REFUSED", Message: "The service refused the request.", Detail: structured, CorrelationID: result.CorrelationID})
 		return exitRefused
 	}
 	hint := inv.refusalHint(code)
@@ -1096,6 +1134,9 @@ func (inv *invocation) refused(structured json.RawMessage, tool string) int {
 	}
 	if hint != "" {
 		answer.Error["hint"], _ = json.Marshal(hint)
+	}
+	if _, given := answer.Error["correlationId"]; !given && result.CorrelationID != "" {
+		answer.Error["correlationId"], _ = json.Marshal(result.CorrelationID)
 	}
 	document, _ := json.Marshal(answer)
 	inv.emit(document)

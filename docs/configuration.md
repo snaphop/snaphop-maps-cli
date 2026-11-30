@@ -14,7 +14,9 @@ The authoritative global flag definitions are in [`internal/cli/commands.go`](..
 
 An environment key is bound to the environment's service (`SNAPHOP_MAPS_URL`, or the default), not to a service
 selected only by `--url`. `SNAPHOP_TOKEN` is bound the same way, to `SNAPHOP_MAPS_URL` or else
-`https://mcp.snaphop.ai/maps` ([ADR 0012](decisions/0012-reach-maps-behind-the-control-plane.md)). A kept key is bound to its stored service address. A replaced environment key uses its
+`https://mcp.snaphop.ai/maps`, and never to the host `maps.snaphop.ai`
+([ADR 0012](decisions/0012-reach-maps-behind-the-control-plane.md)). With `SNAPHOP_TOKEN` set, `--api-key` also goes
+to `https://mcp.snaphop.ai/maps` unless a service is named, where a SnapHop Maps API key is refused. A kept key is bound to its stored service address. A replaced environment key uses its
 kept successor with `ENVIRONMENT_KEY_REPLACED`. See [SECURITY.md](../SECURITY.md) before changing these rules.
 HTTPS is required except for loopback HTTP, and `localhost` is always dialled at `127.0.0.1` or `::1`; redirects are
 refused.

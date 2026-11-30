@@ -27,8 +27,8 @@ processes, logs and transcripts may observe its arguments and output.
 - A key kept in the credentials file MUST only be sent to the service address it was kept under. A key from
   `$SNAPHOP_MAPS_API_KEY` MUST only be sent to the service the environment names, `$SNAPHOP_MAPS_URL` or else the
   default, never to one that `--url` alone names (ADR 0004). A token from `$SNAPHOP_TOKEN` MUST likewise only be sent
-  to `$SNAPHOP_MAPS_URL`'s service, or else `https://mcp.snaphop.ai/maps`, and never to `https://maps.snaphop.ai`,
-  which takes no token (ADR 0012). An `API_MOVED` answer MUST NOT
+  to `$SNAPHOP_MAPS_URL`'s service, or else `https://mcp.snaphop.ai/maps`, and never to the host `maps.snaphop.ai`,
+  whatever the address's case, port, path or trailing dot, since it takes no token (ADR 0012). An `API_MOVED` answer MUST NOT
   make the CLI send a key or token to another address. A JSON flag MUST NOT read the credentials file, by any
   name or link, as `@file` or standard input, so its keys never travel as another tool's arguments.
 - The credentials file MUST be created readable only by its owner (`0600`; a directory the CLI creates for it is

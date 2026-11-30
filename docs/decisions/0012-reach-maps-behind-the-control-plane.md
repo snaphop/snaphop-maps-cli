@@ -27,8 +27,17 @@ must be ready before the switch and must not break anyone before it.
 - **The token.** `$SNAPHOP_TOKEN` is sent as an `Authorization` bearer header, after `--api-key` and before
   `$SNAPHOP_MAPS_API_KEY` and the credentials file. As ADR 0004 binds the environment's key, the token is only sent
   to the service the environment names for it: `$SNAPHOP_MAPS_URL`, or `https://mcp.snaphop.ai/maps` when that is
-  not set. `--url` alone never sends it elsewhere, and it never goes to `https://maps.snaphop.ai`, which takes no
-  token: with `$SNAPHOP_MAPS_URL` still naming it, the SnapHop Maps API key is sent there instead. It is redacted from every error and warning, as is anything shaped
+  not set. `--url` alone never sends it elsewhere, and it never goes to `maps.snaphop.ai`, whatever the address's
+  case, port, path or trailing dot, since that host takes no token: with `$SNAPHOP_MAPS_URL` still naming it, the
+  SnapHop Maps API key is sent there instead.
+- **A stack-wide variable, bound to this CLI's service.** A SnapHop API token belongs to a workspace, not to a
+  product, and other SnapHop command lines may read `$SNAPHOP_TOKEN` too. This CLI still binds it to SnapHop Maps'
+  own setting, `$SNAPHOP_MAPS_URL`, as ADR 0004 binds the environment's key: the environment, not the command line,
+  says where the token may go. A token for a workspace without SnapHop Maps, or without its scopes, is refused by
+  the control plane with `SCOPE_DENIED`.
+- **`--api-key` follows the same service.** With `$SNAPHOP_TOKEN` set, the default service is
+  `https://mcp.snaphop.ai/maps` for `--api-key` too, so a SnapHop Maps API key given there is refused by the control
+  plane. To use one with `https://maps.snaphop.ai`, unset `$SNAPHOP_TOKEN` or name that service. It is redacted from every error and warning, as is anything shaped
   like a control plane token, `sh_`, eight characters, `_` and 43 more. `--api-key` takes a token too.
 - **The default service.** With `$SNAPHOP_TOKEN` set, and neither `--url` nor `$SNAPHOP_MAPS_URL`, commands go to
   `https://mcp.snaphop.ai/maps`. Without it, the default stays `https://maps.snaphop.ai`. A token works only on
@@ -48,10 +57,17 @@ must be ready before the switch and must not break anyone before it.
   the dashboard, set `$SNAPHOP_TOKEN` and leave out `--url` and an old `$SNAPHOP_MAPS_URL`. The CLI does not repeat
   the request at the new address by itself. The key it holds is a SnapHop Maps key, which the new service refuses,
   and sending a key to an address the answer named is the redirect ADR 0004 and the service both forbid.
-- **The control plane's refusals.** A 401 from the control plane is `API_KEY_INVALID`, as from SnapHop Maps, but
-  its hint says to create a new token, not to register. `SCOPE_DENIED` and `WORKSPACE_FORBIDDEN` are refusals, exit
-  status 3, whose hint names the scopes SnapHop Maps takes: `maps:workspace:read`, and `maps:workspace:write` to
-  create, change and publish maps.
+- **The control plane's refusals.** Only its `TOKEN_INVALID` and `TOKEN_REQUIRED` 401s are about the token: the
+  first is `API_KEY_INVALID`, as from SnapHop Maps, and both say to create a new token, not to register, with exit
+  status 3. Any other 401 behind the control plane, such as SnapHop Maps' `ASSERTION_EXPIRED`, `ASSERTION_INVALID`,
+  `ASSERTION_MISMATCH` or `ASSERTION_REPLAYED` when it refuses the control plane's assertion, is the request's,
+  not the token's: it keeps its code, with exit status 4, `outcomeKnown` true and a hint to try again and report it
+  if it repeats. `SCOPE_DENIED` and `WORKSPACE_FORBIDDEN` are refusals, exit status 3, whose hint names the scopes
+  SnapHop Maps takes, `maps:workspace:read` and `maps:workspace:write`, and says the workspace may not have
+  SnapHop Maps. `SIGNING_UNAVAILABLE` and `UPSTREAM_BUSY` (503) are refusals before the request was forwarded, so
+  `outcomeKnown` is true. Behind the control plane, every hint that names an address names
+  `https://mcp.snaphop.ai/maps`.
+- **Correlation.** An error carries the answer's `X-SnapHop-Correlation-Id` as `correlationId`, for a report.
 - **Discovery.** `tools`, `guide` and `ping` send the token to the service behind the control plane, which answers
   nothing without one. To a SnapHop Maps plane they still send no key.
 
