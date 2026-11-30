@@ -14,6 +14,13 @@ embeddable HTML, through SnapHop Maps (https://maps.snaphop.ai). It is built for
 command is one tool of the service's MCP server, standard output is one JSON document, and a
 failure is one JSON error on standard error with an exit status saying what kind it was.`
 
+const controlPlane = `With a SnapHop API token, which a workspace's owner or admin creates on
+https://dash.snaphop.ai (API tokens), set $SNAPHOP_TOKEN to it: commands then go to SnapHop Maps
+behind the control plane, at https://mcp.snaphop.ai/maps, in the token's workspace, and need no
+registration. There, people, invitations and tokens are managed on the dashboard, and the commands
+marked legacyOnly in the schema are refused. An API_MOVED error means a SnapHop Maps API key no
+longer works: its hint says what to do.`
+
 const start = `Start:
   snaphop-maps register-agent --name "Your agent"   # once: opens an account and keeps its key
   snaphop-maps create-map --name "Coffee in Lisbon" \
@@ -30,7 +37,7 @@ remains, the account is not deleted. Replace the key with replace-key before its
 // overview is the program's help.
 func overview() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n%s\n\nCommands:\n", about, start)
+	fmt.Fprintf(&b, "%s\n\n%s\n\n%s\n\nCommands:\n", about, start, controlPlane)
 	for _, cmd := range commands() {
 		fmt.Fprintf(&b, "  %-18s %s\n", cmd.Name, cmd.Summary)
 	}
@@ -98,6 +105,8 @@ func runSchema(inv *invocation) int {
 		"description":     strings.Join(strings.Fields(about), " "),
 		"protocolVersion": mcp.ProtocolVersion,
 		"defaultUrl":      DefaultURL,
+		"controlPlaneUrl": ControlPlaneURL,
+		"dashboardUrl":    DashboardURL,
 		"commands":        commands(),
 		"globalFlags":     globalFlags,
 		"environment":     environment,
@@ -106,7 +115,7 @@ func runSchema(inv *invocation) int {
 		"output": map[string]string{
 			"stdout":  "On success, one JSON document: the tool's structured result, exactly as the service gave it.",
 			"stderr":  `On failure, {"error": {"code", "message", "hint", ...}}; a warning is {"warning": {...}}. One JSON document per line.`,
-			"secrets": "register-agent and replace-key keep the new apiKey in the credentials file, unless given --no-save, and then print it on standard output; no other output holds a key.",
+			"secrets": "register-agent and replace-key keep the new apiKey in the credentials file, unless given --no-save, and then print it on standard output; no other output holds a key or an API token.",
 		},
 	})
 	return inv.answer(document)

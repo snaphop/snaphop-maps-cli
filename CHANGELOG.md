@@ -5,6 +5,40 @@ section with a `### Security` subsection is a security release, and its notes sa
 
 ## Unreleased
 
+### Added
+
+- `$SNAPHOP_TOKEN` takes a SnapHop API token, which a workspace's owner or admin creates on
+  https://dash.snaphop.ai, for SnapHop Maps behind the control plane (ADR 0012). It is sent as an `Authorization`
+  bearer header, before `$SNAPHOP_MAPS_API_KEY`, and only to `$SNAPHOP_MAPS_URL`, or to
+  `https://mcp.snaphop.ai/maps` when that is not set, which it then makes the default service. `--url` alone never
+  sends it elsewhere, it never goes to the host `maps.snaphop.ai`, which takes no token, and it is never printed. With it set,
+  `--api-key` also goes to `https://mcp.snaphop.ai/maps` unless a service is named. Until SnapHop Maps moves, nothing changes without it.
+- Behind the control plane, `register-agent`, `replace-key`, `get-account`, `invite-person`, `list-invitations`,
+  `revoke-invitation`, `list-members` and `remove-member` are refused before anything is sent, with
+  `MOVED_TO_DASHBOARD` (exit status 2) and what to do on https://dash.snaphop.ai instead. `schema` marks them
+  `legacyOnly`. An `UNKNOWN_TOOL` refusal of one of them carries the same advice.
+- SnapHop Maps' `API_MOVED` answer (410) is a refusal, exit status 3, whose hint says to create a token, set
+  `$SNAPHOP_TOKEN` and leave out an old `--url` or `$SNAPHOP_MAPS_URL`, and whose `detail` gives the new MCP address.
+  Nothing is sent anywhere else.
+- The control plane's `SCOPE_DENIED` and `WORKSPACE_FORBIDDEN` are refusals, exit status 3, whose hint names the
+  scopes SnapHop Maps takes and says the workspace may not have SnapHop Maps. Its `TOKEN_INVALID` 401 is
+  `API_KEY_INVALID`, and `TOKEN_REQUIRED` keeps its code, both with a hint to create a new token, not to register.
+  Any other 401 there, such as `ASSERTION_EXPIRED`, keeps its code, with exit status 4 and a hint to try again.
+- Its `SIGNING_UNAVAILABLE` and `UPSTREAM_BUSY` (503) say `outcomeKnown` true: the request was never forwarded.
+- An error carries the answer's `X-SnapHop-Correlation-Id` as `correlationId`, for a report.
+- `credentials` answers the service's MCP `endpoint`, and `controlPlane`; its `keySource` is `token` for
+  `$SNAPHOP_TOKEN`. `schema` answers `controlPlaneUrl` and `dashboardUrl`.
+- Anything shaped like a control plane API token, or enough of one to matter, is redacted from errors and
+  warnings, as SnapHop keys are.
+
+### Changed
+
+- An address with a path, such as `https://mcp.snaphop.ai/maps`, is the MCP server itself; `/mcp` is added only
+  to a bare address, such as `https://maps.snaphop.ai`. A SnapHop Maps plane behind a path prefix is now given with
+  `/mcp` at its end.
+- `tools`, `guide` and `ping` send the token to SnapHop Maps behind the control plane, which answers nothing
+  without one. To a SnapHop Maps plane they still send no key.
+
 ## 0.7.1 — 2026-11-12
 
 ### Security

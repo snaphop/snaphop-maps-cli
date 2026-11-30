@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 )
@@ -27,6 +28,13 @@ const MaxMessageBytes = 1000
 
 // excerptBytes bounds the start of a body quoted in an error message.
 const excerptBytes = 200
+
+// CorrelationHeader is the header in which SnapHop's control plane names a request, for a report.
+const CorrelationHeader = "X-SnapHop-Correlation-Id"
+
+// codeShape is an error given as a bare code, such as the ASSERTION_EXPIRED a product behind the control
+// plane answers when it refuses the control plane's assertion.
+var codeShape = regexp.MustCompile(`^[A-Z][A-Z0-9_]{2,63}$`)
 
 // Client calls one MCP endpoint.
 type Client struct {
@@ -45,6 +53,8 @@ type Client struct {
 type ToolResult struct {
 	Structured json.RawMessage
 	IsError    bool
+	// CorrelationID is the answer's X-SnapHop-Correlation-Id, when it had one.
+	CorrelationID string
 }
 
 // Error is a failure of the exchange itself, as opposed to a tool's refusal. Unless OutcomeKnown
@@ -58,6 +68,10 @@ type Error struct {
 	Status int `json:"status,omitempty"`
 	// RetryAfter is the answer's Retry-After header, when it had one.
 	RetryAfter string `json:"retryAfter,omitempty"`
+	// CorrelationID is the answer's X-SnapHop-Correlation-Id, when it had one.
+	CorrelationID string `json:"correlationId,omitempty"`
+	// Reason is an error the service gave as a bare code, such as ASSERTION_EXPIRED, rather than a sentence.
+	Reason string `json:"-"`
 	// FromService says an HTTP error's body was a JSON object with an error, as the service writes its
 	// own refusals, rather than a page or nothing from something between here and the service.
 	FromService bool `json:"-"`
@@ -79,9 +93,18 @@ func (e *Error) OutcomeKnown() bool {
 		return true
 	case e.Status == http.StatusOK:
 		return refusedBeforeRunning[e.Code]
+	case e.FromService && refusedBeforeForwarding[e.Code]:
+		return true
 	default:
 		return e.Status >= 300 && e.Status < 500
 	}
+}
+
+// refusedBeforeForwarding are the control plane's refusals, with 503, of a request it never forwarded to
+// the product: it could not sign the request, or the product had no room for it.
+var refusedBeforeForwarding = map[string]bool{
+	"SIGNING_UNAVAILABLE": true,
+	"UPSTREAM_BUSY":       true,
 }
 
 // refusedBeforeRunning are the JSON-RPC errors a server raises before any method runs: the request
@@ -113,13 +136,28 @@ type reply struct {
 // Call sends one JSON-RPC request and returns its result. apiKey, when not empty, is sent as an
 // Authorization bearer header.
 func (c *Client) Call(ctx context.Context, method string, params any, apiKey string) (json.RawMessage, *Error) {
+	result, _, failure := c.call(ctx, method, params, apiKey)
+	return result, failure
+}
+
+// call is Call, which also returns the answer's correlation id.
+func (c *Client) call(ctx context.Context, method string, params any, apiKey string) (json.RawMessage, string, *Error) {
+	result, correlation, failure := c.exchange(ctx, method, params, apiKey)
+	if failure != nil && failure.CorrelationID == "" {
+		failure.CorrelationID = correlation
+	}
+	return result, correlation, failure
+}
+
+func (c *Client) exchange(ctx context.Context, method string, params any, apiKey string) (json.RawMessage, string, *Error) {
+	correlation := ""
 	body, err := json.Marshal(request{JSONRPC: "2.0", ID: 1, Method: method, Params: params})
 	if err != nil {
-		return nil, &Error{Code: "INVALID_ARGUMENTS", Message: err.Error()}
+		return nil, correlation, &Error{Code: "INVALID_ARGUMENTS", Message: err.Error()}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, &Error{Code: "INVALID_URL", Message: err.Error()}
+		return nil, correlation, &Error{Code: "INVALID_URL", Message: err.Error()}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
@@ -131,43 +169,44 @@ func (c *Client) Call(ctx context.Context, method string, params any, apiKey str
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return nil, timedOut(0)
+			return nil, correlation, timedOut(0)
 		}
-		return nil, &Error{Code: "TRANSPORT", Message: err.Error()}
+		return nil, correlation, &Error{Code: "TRANSPORT", Message: err.Error()}
 	}
 	defer resp.Body.Close()
+	correlation = c.shorten(resp.Header.Get(CorrelationHeader), excerptBytes)
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxResponseBytes+1))
 	if err != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return nil, timedOut(resp.StatusCode)
+			return nil, correlation, timedOut(resp.StatusCode)
 		}
-		return nil, &Error{Code: "TRANSPORT", Message: "The answer was cut off: " + err.Error(), Status: resp.StatusCode}
+		return nil, correlation, &Error{Code: "TRANSPORT", Message: "The answer was cut off: " + err.Error(), Status: resp.StatusCode}
 	}
 	if len(data) > MaxResponseBytes {
-		return nil, &Error{Code: "RESPONSE_TOO_LARGE", Message: "The answer exceeded 8 MiB.", Status: resp.StatusCode}
+		return nil, correlation, &Error{Code: "RESPONSE_TOO_LARGE", Message: "The answer exceeded 8 MiB.", Status: resp.StatusCode}
 	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, c.httpError(resp, data)
+		return nil, correlation, c.httpError(resp, data)
 	}
 	if mediaType(resp) == "text/event-stream" {
 		data = eventFor(data)
 	}
 	var answer reply
 	if err := json.Unmarshal(data, &answer); err != nil || answer.JSONRPC != "2.0" {
-		return nil, &Error{Code: "INVALID_RESPONSE", Message: "The server's answer is not a JSON-RPC reply: " + c.excerpt(data), Status: resp.StatusCode}
+		return nil, correlation, &Error{Code: "INVALID_RESPONSE", Message: "The server's answer is not a JSON-RPC reply: " + c.excerpt(data), Status: resp.StatusCode}
 	}
 	if answer.Error != nil {
-		return nil, &Error{Code: fmt.Sprintf("JSONRPC_%d", answer.Error.Code), Message: c.message(answer.Error.Message), Status: resp.StatusCode}
+		return nil, correlation, &Error{Code: fmt.Sprintf("JSONRPC_%d", answer.Error.Code), Message: c.message(answer.Error.Message), Status: resp.StatusCode}
 	}
 	if string(answer.ID) != "1" || len(answer.Result) == 0 {
-		return nil, &Error{Code: "INVALID_RESPONSE", Message: "The server's reply has no result for this request.", Status: resp.StatusCode}
+		return nil, correlation, &Error{Code: "INVALID_RESPONSE", Message: "The server's reply has no result for this request.", Status: resp.StatusCode}
 	}
-	return answer.Result, nil
+	return answer.Result, correlation, nil
 }
 
 // CallTool calls one tool with its arguments.
 func (c *Client) CallTool(ctx context.Context, name string, arguments map[string]any, apiKey string) (ToolResult, *Error) {
-	result, failure := c.Call(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments}, apiKey)
+	result, correlation, failure := c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": arguments}, apiKey)
 	if failure != nil {
 		return ToolResult{}, failure
 	}
@@ -180,7 +219,7 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments map[string
 		} `json:"content"`
 	}
 	if err := json.Unmarshal(result, &decoded); err != nil {
-		return ToolResult{}, &Error{Code: "INVALID_RESPONSE", Message: "The tool's result is malformed: " + err.Error(), Status: http.StatusOK}
+		return ToolResult{}, &Error{Code: "INVALID_RESPONSE", Message: "The tool's result is malformed: " + err.Error(), Status: http.StatusOK, CorrelationID: correlation}
 	}
 	structured := decoded.Structured
 	if len(structured) == 0 || string(structured) == "null" {
@@ -203,9 +242,9 @@ func (c *Client) CallTool(ctx context.Context, name string, arguments map[string
 		structured, _ = json.Marshal(strings.Join(text, "\n"))
 	}
 	if len(structured) == 0 || string(structured) == "null" {
-		return ToolResult{}, &Error{Code: "INVALID_RESPONSE", Message: "The tool's result carries no structured content.", Status: http.StatusOK}
+		return ToolResult{}, &Error{Code: "INVALID_RESPONSE", Message: "The tool's result carries no structured content.", Status: http.StatusOK, CorrelationID: correlation}
 	}
-	return ToolResult{Structured: structured, IsError: decoded.IsError}, nil
+	return ToolResult{Structured: structured, IsError: decoded.IsError, CorrelationID: correlation}, nil
 }
 
 func timedOut(status int) *Error {
@@ -275,6 +314,9 @@ func (c *Client) httpError(resp *http.Response, data []byte) *Error {
 	case json.Unmarshal(body.Error, &sentence) == nil && strings.TrimSpace(sentence) != "":
 		failure.Message += ": " + c.excerpt([]byte(sentence))
 		failure.FromService = true
+		if codeShape.MatchString(strings.TrimSpace(sentence)) {
+			failure.Reason = strings.TrimSpace(sentence)
+		}
 	case len(bytes.TrimSpace(data)) > 0:
 		failure.Message += ": " + c.excerpt(data)
 	}

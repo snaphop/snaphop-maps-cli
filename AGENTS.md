@@ -11,7 +11,8 @@ decisions in `docs/decisions/` and observable changes in `CHANGELOG.md`.
 Core invariants:
 
 - **Parity with the MCP server, by construction.** Every command that acts on a map calls one tool of SnapHop
-  Maps' MCP server (`/mcp`, stateless Streamable HTTP, JSON responses) with the same arguments, and prints the
+  Maps' MCP server (`/mcp` on its plane, or `https://mcp.snaphop.ai/maps` behind the control plane, ADR 0012;
+  stateless Streamable HTTP, JSON responses) with the same arguments, and prints the
   tool's structured result exactly as it came. Never re-implement the service's logic here: validation, draft
   merging, fitted views, limits and refusal codes all belong to the service (ADR 0001). The command table in
   `internal/cli/commands.go` drives parsing, help and `schema`, so keep all three in step by editing only the table.
@@ -23,7 +24,7 @@ Core invariants:
   stable `code` and a `hint`, and the exit status comes from the table in `commands.go`. Never print prose to
   stdout, never change what an existing exit status means, and never put a key in any output except the answer
   that issued it.
-- **Keys.** A key the CLI finds is sent only as a bearer header, and a kept key only to the service address it was
+- **Keys.** A key or `$SNAPHOP_TOKEN` token the CLI finds is sent only as a bearer header, with no `Origin`, and a kept key only to the service address it was
   kept under (a key the caller writes into `--args` goes as that argument). Plain http is refused except to
   loopback, and redirects are never followed. The credentials file is `0600`, written whole
   and renamed into place. No command may lose a kept key: `register-agent` needs `--overwrite` to replace an

@@ -2,7 +2,7 @@
 name: snaphop-maps
 description: Create, publish, change and withdraw interactive web maps with markers through the SnapHop Maps CLI (snaphop-maps). Use when the user wants a map of places, addresses, stops or points of interest that they can open, share as a link or embed in a web page, or wants to change, take down or keep a map made earlier with SnapHop Maps, which they keep by joining its workspace.
 license: MIT
-compatibility: Needs a shell that can run the snaphop-maps binary and reach https://maps.snaphop.ai over HTTPS.
+compatibility: Needs a shell that can run the snaphop-maps binary and reach https://maps.snaphop.ai, or https://mcp.snaphop.ai with a SnapHop API token, over HTTPS.
 metadata:
   homepage: https://github.com/snaphop/snaphop-maps-cli
 ---
@@ -19,7 +19,9 @@ the next step.
 1. Check the CLI is there: `snaphop-maps version`. If it is not, install it with
    `go install github.com/snaphop/snaphop-maps-cli/cmd/snaphop-maps@latest`, or download the binary for this platform
    from https://github.com/snaphop/snaphop-maps-cli/releases.
-2. Check for an account: `snaphop-maps credentials`. If `keySource` is `none`, open one once:
+2. Check for a credential: `snaphop-maps credentials`. If `keySource` is `token`, the user gave you a SnapHop API
+   token in `$SNAPHOP_TOKEN`, `controlPlane` is true, and you are ready: skip to making a map. If it is `none`, open
+   an account once:
 
    ```sh
    snaphop-maps register-agent --name "Your agent's name"
@@ -30,6 +32,34 @@ the next step.
    Never repeat the key to the user, write it into a file or put it in a command line unless they ask, or unless
    the exit status is 6 (below). Do not register again when an account is already kept: `ACCOUNT_ALREADY_KEPT`
    means use the one you have.
+3. If any command answers `API_MOVED`, or `register-agent` answers `MOVED_TO_DASHBOARD`, SnapHop Maps has moved
+   behind SnapHop's control plane, and agents no longer register. See the next section.
+
+## With a SnapHop API token
+
+Behind the control plane, SnapHop Maps' MCP server is at https://mcp.snaphop.ai/maps and takes a SnapHop API token
+instead of a key. Ask the user to sign in to https://dash.snaphop.ai as an owner or admin of their workspace, open
+**API tokens**, create one for SnapHop Maps with `maps:workspace:write` (or `maps:workspace:read` to only read), and
+set `$SNAPHOP_TOKEN` to it in the environment you run in. The token belongs to that one workspace, and the CLI sends
+it to https://mcp.snaphop.ai/maps without other settings. Never ask for the token in the conversation, repeat it,
+write it into a file or put it on a command line.
+
+- Every map command works the same. `register-agent`, `replace-key`, `get-account`, `invite-person`,
+  `list-invitations`, `revoke-invitation`, `list-members` and `remove-member` answer `MOVED_TO_DASHBOARD` without
+  sending anything: the user manages people, invitations and tokens on https://dash.snaphop.ai. Tell them what to do
+  there, as `hint` says.
+- If `$SNAPHOP_MAPS_URL` or `--url` names https://maps.snaphop.ai, leave it out: the token is only sent to the
+  service the environment names for it.
+- `API_KEY_INVALID` (exit 3) means the control plane refused the token as unknown, expired or revoked, and
+  `TOKEN_REQUIRED` that it got none: ask the user for a new one. Any other 401, such as `ASSERTION_EXPIRED` (exit
+  4), is not about the token: nothing was carried out, so try again, and if it repeats, tell the user, with
+  `correlationId`. Never ask for a new token because of it.
+- `SCOPE_DENIED` or `WORKSPACE_FORBIDDEN` means the token lacks SnapHop Maps' scopes, or the workspace does not
+  have SnapHop Maps: ask the user to check on the dashboard, and for a token with `maps:workspace:write`.
+- `SIGNING_UNAVAILABLE` or `UPSTREAM_BUSY` (exit 4, `outcomeKnown` true): nothing was carried out. Wait and try
+  again.
+- `--api-key` with `$SNAPHOP_TOKEN` set goes to https://mcp.snaphop.ai/maps too, where a SnapHop Maps API key is
+  refused.
 
 ## Make a map
 
@@ -115,6 +145,9 @@ snaphop-maps rollback-map MAP_ID --release 1
 
 ## Invite the people you work for
 
+With a SnapHop Maps API key, at https://maps.snaphop.ai, you invite people yourself. Behind the control plane, the
+user invites them on https://dash.snaphop.ai instead, and these commands answer `MOVED_TO_DASHBOARD`.
+
 To let the user keep, see and change the maps after you stop, invite them into the workspace. Ask for their
 email address and the role they want, and invite only a person the user asked you to:
 
@@ -179,6 +212,14 @@ Refusals you will meet:
 - `API_KEY_INVALID`: the key is unknown, expired or revoked. Check `snaphop-maps credentials`. If `hint` says another key is
   kept, use that one. Only if there is no newer key, register again with `--overwrite`, which starts a new account
   and replaces the kept key.
+- `API_MOVED`: SnapHop Maps moved behind the control plane, and its API keys no longer work. Do not register
+  again. Ask the user for a SnapHop API token, as `hint` and [With a SnapHop API token](#with-a-snaphop-api-token) say.
+- `MOVED_TO_DASHBOARD` (exit 2): that command has no tool behind the control plane, and nothing was sent. Tell the
+  user what to do on https://dash.snaphop.ai, as `hint` says.
+- `SCOPE_DENIED` or `WORKSPACE_FORBIDDEN`: the token cannot reach SnapHop Maps in its workspace, or the workspace
+  does not have SnapHop Maps. Ask the user to check on https://dash.snaphop.ai, and for a token with
+  `maps:workspace:write`.
+- An error with `correlationId` names the request to SnapHop: give it to the user when you report a failure.
 - `HTTP_401` (exit 4) is a refusal from something other than the service, such as a proxy. It says nothing about the
   key: never register again or replace the key because of it. Check `--url` and try again.
 
@@ -196,4 +237,5 @@ Otherwise the user may end up with two maps.
 - `snaphop-maps skill` prints this skill. `snaphop-maps skill install --client NAME` installs it for Claude Code,
   Codex, Gemini CLI, Grok Build, Cursor or `agents`, and `snaphop-maps skill pack` builds a zip to upload.
 - `snaphop-maps ping` checks the service answers.
-- Without a shell, the same service is an MCP server at https://maps.snaphop.ai/mcp.
+- Without a shell, the same service is an MCP server at https://maps.snaphop.ai/mcp, or, behind the control plane,
+  at https://mcp.snaphop.ai/maps with a SnapHop API token.

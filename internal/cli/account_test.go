@@ -243,7 +243,8 @@ func TestHelp(t *testing.T) {
 func TestSchemaDescribesEveryCommand(t *testing.T) {
 	t.Parallel()
 	out := newHarness(t, nil).run("schema").success(t)
-	if out["name"] != "snaphop-maps" || out["version"] != "1.2.3" || out["defaultUrl"] != DefaultURL {
+	if out["name"] != "snaphop-maps" || out["version"] != "1.2.3" || out["defaultUrl"] != DefaultURL ||
+		out["controlPlaneUrl"] != ControlPlaneURL || out["dashboardUrl"] != DashboardURL {
 		t.Fatalf("schema = %v", out)
 	}
 	listed := out["commands"].([]any)
@@ -259,7 +260,7 @@ func TestSchemaDescribesEveryCommand(t *testing.T) {
 	if create["tool"] != "create_map" || create["needsApiKey"] != true {
 		t.Fatalf("create-map = %v", create)
 	}
-	if len(out["exitStatuses"].([]any)) != 8 || len(out["environment"].([]any)) != 3 || len(out["globalFlags"].([]any)) != 5 {
+	if len(out["exitStatuses"].([]any)) != 8 || len(out["environment"].([]any)) != 4 || len(out["globalFlags"].([]any)) != 5 {
 		t.Fatalf("schema = %v", out)
 	}
 	for _, entry := range listed {
