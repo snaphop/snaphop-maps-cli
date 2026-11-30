@@ -74,11 +74,20 @@ type service struct {
 	mu       sync.Mutex
 	requests []request
 	respond  func(request) answer
+	// path is where the service serves MCP: /mcp, as a SnapHop Maps plane does, or a product's path, as
+	// the control plane's MCP host does.
+	path string
 }
 
 func newService(t *testing.T, respond func(request) answer) *service {
 	t.Helper()
-	s := &service{t: t, respond: respond}
+	return newServiceAt(t, "/mcp", respond)
+}
+
+// newServiceAt is a fake MCP server at path.
+func newServiceAt(t *testing.T, path string, respond func(request) answer) *service {
+	t.Helper()
+	s := &service{t: t, respond: respond, path: path}
 	s.server = httptest.NewServer(http.HandlerFunc(s.handle))
 	t.Cleanup(s.server.Close)
 	return s
@@ -95,7 +104,11 @@ func (s *service) handle(w http.ResponseWriter, r *http.Request) {
 		} `json:"params"`
 	}
 	body, _ := io.ReadAll(r.Body)
-	if r.URL.Path != "/mcp" || json.Unmarshal(body, &message) != nil || json.Unmarshal(body, &raw) != nil {
+	// No browser is involved, and the control plane refuses a request with an Origin.
+	if r.Header.Get("Origin") != "" {
+		s.t.Errorf("a request carried Origin %q", r.Header.Get("Origin"))
+	}
+	if r.URL.Path != s.path || json.Unmarshal(body, &message) != nil || json.Unmarshal(body, &raw) != nil {
 		s.t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
 	}
 	req := request{Method: message.Method, Params: message.Params, Auth: r.Header.Get("Authorization"), Raw: string(raw.Params.Arguments)}

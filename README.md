@@ -35,6 +35,13 @@ CLI offers exactly what the MCP server offers:
 Local commands: `credentials` (which key would be sent and from where, never the key itself), `skill` (the Agent
 Skill for this CLI: print, install or pack it), `schema` (this program described as JSON), `version` and `help`.
 
+SnapHop Maps is moving behind SnapHop's control plane. There, its MCP server is at `https://mcp.snaphop.ai/maps`,
+takes a SnapHop API token instead of a SnapHop Maps API key, and has no `register_agent`, `replace_key`,
+`get_account`, `invite_person`, `list_invitations`, `revoke_invitation`, `list_members` or `remove_member`:
+accounts, people and tokens are managed on [dash.snaphop.ai](https://dash.snaphop.ai). Those eight commands work
+at `https://maps.snaphop.ai` until the move, and are refused behind the control plane. See
+[With a SnapHop API token](#with-a-snaphop-api-token).
+
 ## Install
 
 ```sh
@@ -102,6 +109,27 @@ snaphop-maps get-map MAP_ID | jq '.draft' > draft.json
 snaphop-maps create-map --args @draft.json
 ```
 
+### With a SnapHop API token
+
+Once SnapHop Maps runs behind the control plane, an agent needs no registration. The user, as an owner or admin of
+the workspace, signs in to [dash.snaphop.ai](https://dash.snaphop.ai), opens **API tokens** and creates a token for
+SnapHop Maps: `maps:workspace:read` to read maps, and `maps:workspace:write` to create, change, publish and
+withdraw them. The token is shown once and belongs to that one workspace. Put it in `$SNAPHOP_TOKEN` in the
+environment the agent runs in, from a password manager or a secret store, never on a command line:
+
+```sh
+snaphop-maps credentials   # keySource "token", url https://mcp.snaphop.ai/maps
+snaphop-maps list-maps
+```
+
+With `$SNAPHOP_TOKEN` set, and neither `--url` nor `$SNAPHOP_MAPS_URL`, commands go to
+`https://mcp.snaphop.ai/maps`, in the token's workspace. Every map command works as before. The commands for the
+tools that moved answer `MOVED_TO_DASHBOARD` without sending anything, and say what to do on the dashboard.
+A token is revoked, and a new one created, on the same page.
+
+After the move, a SnapHop Maps API key gets `API_MOVED` (exit status 3) from `https://maps.snaphop.ai`, with a
+hint to do the above. The CLI never sends the key, or anything else, to the new address by itself.
+
 ## Skills for AI assistants
 
 [`skills/snaphop-maps/SKILL.md`](skills/snaphop-maps/SKILL.md) is an [Agent Skill](https://agentskills.io). It
@@ -124,7 +152,8 @@ Add `--project DIR` to install the skill into one project instead of your home d
 the skill's own files, only inside that directory: it refuses a skill directory that is a link or a link that
 leads outside it, and replaces a link where a file goes rather than writing through it. `snaphop-maps skill`
 prints it, which an assistant can read to learn the CLI in one step. A skill needs a client that can run the binary.
-An assistant without a shell can use the same service as an MCP server at `https://maps.snaphop.ai/mcp`.
+An assistant without a shell can use the same service as an MCP server at `https://maps.snaphop.ai/mcp`, or,
+behind the control plane, at `https://mcp.snaphop.ai/maps` with an API token.
 
 ## Output and exit statuses
 
@@ -159,20 +188,24 @@ other's keys. A file found readable by others, such as a copy made by hand, is m
 the warning `CREDENTIALS_EXPOSED`. It holds one account per service address, and a kept key is only ever sent to
 the service it was kept under. No JSON flag reads the file as a tool's arguments (`INPUT_REFUSED`).
 
-A command sends the first key it finds: `--api-key`, then `$SNAPHOP_MAPS_API_KEY`, then the file. The key goes in
+A command sends the first key it finds: `--api-key`, then `$SNAPHOP_TOKEN`, then `$SNAPHOP_MAPS_API_KEY`, then the
+file. The key goes in
 an `Authorization` bearer header; a key you write into `--args` as `apiKey` goes as that argument instead.
 `$SNAPHOP_MAPS_API_KEY` is only sent to the service the environment names, `$SNAPHOP_MAPS_URL` or else
-`https://maps.snaphop.ai`, so `--url` alone cannot send it anywhere else (ADR 0004).
+`https://maps.snaphop.ai`, so `--url` alone cannot send it anywhere else (ADR 0004). `$SNAPHOP_TOKEN` is bound the
+same way, to `$SNAPHOP_MAPS_URL` or else `https://mcp.snaphop.ai/maps` (ADR 0012). No request carries an `Origin`
+header.
 Once `replace-key` has replaced the key the variable holds, however many replacements ago, the kept key is sent
 instead, with the warning `ENVIRONMENT_KEY_REPLACED`.
 A key never appears in an error or a warning: one echoed back, by a mistyped command line or by an error body, is
-shown as `[REDACTED]`. `register-agent` will not replace an account already kept for the same service
+shown as `[REDACTED]`, and so is anything shaped like a SnapHop key or API token. `register-agent` will not replace an account already kept for the same service
 unless given `--overwrite`. `replace-key` only replaces the key it was called with. A replaced key keeps working
 until the new key is first used, so an answer lost on the way costs nothing: run `replace-key` again.
 
 | Variable                   | Default                                     |
 | -------------------------- | ------------------------------------------- |
-| `SNAPHOP_MAPS_URL`         | `https://maps.snaphop.ai`                   |
+| `SNAPHOP_MAPS_URL`         | `https://mcp.snaphop.ai/maps` when `SNAPHOP_TOKEN` is set, otherwise `https://maps.snaphop.ai`. An address with a path is the MCP server itself; `/mcp` is added to a bare one |
+| `SNAPHOP_TOKEN`            | none; a SnapHop API token from dash.snaphop.ai, only sent to `SNAPHOP_MAPS_URL`'s service, or `https://mcp.snaphop.ai/maps` |
 | `SNAPHOP_MAPS_API_KEY`     | the key kept for the service; only sent to `SNAPHOP_MAPS_URL`'s service, or the default's |
 | `SNAPHOP_MAPS_CREDENTIALS` | `<config dir>/snaphop-maps/credentials.json` |
 

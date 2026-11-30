@@ -28,8 +28,18 @@ import (
 	"github.com/snaphop/snaphop-maps-cli/internal/mcp"
 )
 
-// DefaultURL is the SnapHop Maps service commands go to unless told otherwise.
+// DefaultURL is the SnapHop Maps service commands go to unless told otherwise: the plane that takes
+// SnapHop Maps API keys. Once Maps runs behind the control plane, its MCP server there answers 410
+// API_MOVED, and this program says where to go instead (ADR 0012).
 const DefaultURL = "https://maps.snaphop.ai"
+
+// ControlPlaneURL is SnapHop Maps' MCP server behind SnapHop's control plane. It takes only a control
+// plane API token, which decides the workspace, and is where commands go when $SNAPHOP_TOKEN is set and
+// neither --url nor $SNAPHOP_MAPS_URL names another service (ADR 0012).
+const ControlPlaneURL = "https://mcp.snaphop.ai/maps"
+
+// DashboardURL is where people sign in to SnapHop, make API tokens and manage a workspace's members.
+const DashboardURL = "https://dash.snaphop.ai"
 
 // DefaultTimeout is how long a command waits for an answer: a publication takes 5 to 10 seconds,
 // and the service's guide asks for at least 30.
@@ -49,9 +59,10 @@ var errInputTooLarge = errors.New("larger than 8 MiB")
 const minRedacted = 8
 
 // keyShape is what a SnapHop key looks like, sh_agent_ and 43 more characters, or enough of one to
-// matter: a key this run was never told of, such as one typed where a command's name goes, is still
-// taken out of standard error.
-var keyShape = regexp.MustCompile(`sh_[a-z]+_[A-Za-z0-9_-]{8,}`)
+// matter, or a control plane API token, sh_, an 8-character prefix, _ and a 43-character secret: a key
+// this run was never told of, such as one typed where a command's name goes, is still taken out of
+// standard error.
+var keyShape = regexp.MustCompile(`sh_[a-z]+_[A-Za-z0-9_-]{8,}|sh_[A-Za-z0-9_-]{8}_[A-Za-z0-9_-]{43}`)
 
 // Env is everything a run reads from and writes to, so that tests can supply their own.
 type Env struct {
@@ -239,9 +250,9 @@ func (inv *invocation) parse(args []string) (int, bool) {
 	if raw == "" {
 		source, raw = "$SNAPHOP_MAPS_URL", inv.env.Getenv("SNAPHOP_MAPS_URL")
 	}
-	service, err := serviceURL(inv.first(raw, DefaultURL), source)
+	service, err := serviceURL(inv.first(raw, inv.defaultService()), source)
 	if err != nil {
-		return inv.usage("INVALID_URL", err.Error(), "Give "+source+" as https://host, such as "+DefaultURL+"."), false
+		return inv.usage("INVALID_URL", err.Error(), "Give "+source+" as https://host, such as "+DefaultURL+", or as "+ControlPlaneURL+"."), false
 	}
 	inv.service = service
 	inv.timeout = DefaultTimeout
@@ -321,6 +332,33 @@ func serviceURL(raw, source string) (string, error) {
 		host += ":" + port
 	}
 	return scheme + "://" + strings.ToLower(host) + strings.TrimRight(u.EscapedPath(), "/"), nil
+}
+
+// defaultService is where a command goes when neither --url nor $SNAPHOP_MAPS_URL names a service: SnapHop
+// Maps behind the control plane when $SNAPHOP_TOKEN holds a token for it, and otherwise the plane that
+// takes Maps API keys.
+func (inv *invocation) defaultService() string {
+	if inv.env.Getenv("SNAPHOP_TOKEN") != "" {
+		return ControlPlaneURL
+	}
+	return DefaultURL
+}
+
+// endpoint is the address of the service's MCP server. An address with a path, such as
+// https://mcp.snaphop.ai/maps, is the MCP server itself; a bare address is a SnapHop Maps plane, which
+// serves it at /mcp.
+func (inv *invocation) endpoint() string {
+	if u, _ := url.Parse(inv.service); u.Path != "" {
+		return inv.service
+	}
+	return inv.service + "/mcp"
+}
+
+// controlPlane says whether this run goes to SnapHop Maps behind the control plane: to its address, or
+// to the service $SNAPHOP_TOKEN is for. There, a token decides the workspace, and accounts, members and
+// tokens are managed on the dashboard rather than by tools.
+func (inv *invocation) controlPlane() bool {
+	return inv.service == ControlPlaneURL || (inv.env.Getenv("SNAPHOP_TOKEN") != "" && inv.service == inv.tokenService())
 }
 
 // kept is the credentials file this run uses and the account kept in it for the service, read once
@@ -549,20 +587,24 @@ type keyChoice struct {
 // sendsKept says whether the key sent is the one kept for the service.
 func (c keyChoice) sendsKept() bool { return c.kept != nil && c.kept.APIKey == c.key }
 
-// key chooses the API key to send: --api-key, then $SNAPHOP_MAPS_API_KEY, then the key kept for the
-// service. The environment's key is only for the service the environment names (ADR 0004): --url
-// alone cannot send it elsewhere. Nor is it sent when the kept key replaced it (ADR 0005): it stops
-// working once the new key is used, and sending it meanwhile would leave the new key unused until the
-// old one expired.
+// key chooses the API key to send: --api-key, then $SNAPHOP_TOKEN, then $SNAPHOP_MAPS_API_KEY, then the
+// key kept for the service. Each variable is only for the service the environment names for it (ADR
+// 0004, ADR 0012): --url alone cannot send it elsewhere. Nor is the environment's key sent when the
+// kept key replaced it (ADR 0005): it stops working once the new key is used, and sending it meanwhile
+// would leave the new key unused until the old one expired.
 func (inv *invocation) key() (keyChoice, error) {
 	file := inv.kept()
 	store, kept, err := file.store, file.kept, file.err
 	environment := inv.env.Getenv("SNAPHOP_MAPS_API_KEY")
 	forHere := environment != "" && inv.service == inv.environmentService()
 	stale := forHere && kept != nil && kept.Replaced(digest(environment))
+	token := inv.env.Getenv("SNAPHOP_TOKEN")
 	switch {
 	case *inv.strings["api-key"] != "":
 		return keyChoice{key: *inv.strings["api-key"], source: "flag", kept: kept, path: store.Path}, nil
+	case token != "" && inv.service == inv.tokenService():
+		// A control plane token is sent even when the file cannot be read.
+		return keyChoice{key: token, source: "token", kept: kept, path: store.Path}, nil
 	case forHere && !stale:
 		// A key from the environment is sent even when the file cannot be read.
 		return keyChoice{key: environment, source: "environment", kept: kept, path: store.Path}, nil
@@ -587,9 +629,22 @@ func (inv *invocation) environmentService() string {
 	return service
 }
 
+// tokenService is the service $SNAPHOP_TOKEN is for: $SNAPHOP_MAPS_URL's, or else SnapHop Maps behind
+// the control plane. None, when $SNAPHOP_MAPS_URL is no service address, or is SnapHop Maps' own
+// address, which takes no token: the SnapHop Maps API key goes there instead.
+func (inv *invocation) tokenService() string {
+	service, _ := serviceURL(inv.first(inv.env.Getenv("SNAPHOP_MAPS_URL"), ControlPlaneURL), "$SNAPHOP_MAPS_URL")
+	if service == DefaultURL {
+		return ""
+	}
+	return service
+}
+
+// client speaks to the service's MCP server. It sends no Origin header, as no browser is involved: the
+// control plane refuses a request that carries one.
 func (inv *invocation) client() *mcp.Client {
 	return &mcp.Client{
-		Endpoint:  inv.service + "/mcp",
+		Endpoint:  inv.endpoint(),
 		HTTP:      inv.env.HTTP,
 		UserAgent: "snaphop-maps-cli/" + inv.env.Version + " (+https://github.com/snaphop/snaphop-maps-cli)",
 		Redact:    inv.redactText,
@@ -623,6 +678,10 @@ func runCall(inv *invocation) int {
 // is printed, and a command that would issue one first proves it could keep it (ADR 0005): the key is
 // shown only once, and printing can fail, or end the process, as keeping it cannot.
 func (inv *invocation) callTool(tool string, arguments map[string]any) int {
+	if hint, moved := movedTools[tool]; moved && inv.controlPlane() {
+		return inv.usage("MOVED_TO_DASHBOARD", "SnapHop Maps behind the control plane, at "+inv.service+", has no "+tool+
+			" tool: accounts, members, invitations and API tokens are managed on "+DashboardURL+". Nothing was sent.", hint)
+	}
 	if confirm, destructive := confirmations[tool]; destructive && !inv.on("yes") {
 		return inv.usage("CONFIRMATION_REQUIRED", confirm.message, confirm.hint)
 	}
@@ -663,7 +722,14 @@ func (inv *invocation) callTool(tool string, arguments map[string]any) int {
 		inv.choice = choice
 		if choice.source == "none" {
 			hint := "Run `snaphop-maps register-agent --name NAME` once, which keeps one, or set $SNAPHOP_MAPS_API_KEY."
-			if inv.env.Getenv("SNAPHOP_MAPS_API_KEY") != "" {
+			switch {
+			case inv.env.Getenv("SNAPHOP_TOKEN") != "":
+				hint = "$SNAPHOP_TOKEN is only sent to $SNAPHOP_MAPS_URL, or to " + ControlPlaneURL + " when that is not set, and never to " +
+					DefaultURL + ", which takes no token. To use it with another service, set $SNAPHOP_MAPS_URL to its address instead of giving --url; " +
+					"for SnapHop Maps behind the control plane, leave both out."
+			case inv.controlPlane():
+				hint = tokenHint
+			case inv.env.Getenv("SNAPHOP_MAPS_API_KEY") != "":
 				hint = "$SNAPHOP_MAPS_API_KEY is only sent to $SNAPHOP_MAPS_URL, or to " + DefaultURL +
 					" when that is not set. To use it with " + inv.service + ", set $SNAPHOP_MAPS_URL to that address instead of giving --url."
 			}
@@ -680,7 +746,7 @@ func (inv *invocation) callTool(tool string, arguments map[string]any) int {
 		return inv.transport(failure, tool)
 	}
 	if result.IsError {
-		return inv.refused(result.Structured)
+		return inv.refused(result.Structured, tool)
 	}
 	// An answer that carries no key is not one this program can read: the account may have been
 	// opened, or its key replaced, without the key reaching here. The answer is read once, for a key and
@@ -802,7 +868,7 @@ func (inv *invocation) warn(code, message, hint string) {
 // secrets are the keys this run knows: the key it sends or was issued, the kept key, and those given
 // by flag or environment.
 func (inv *invocation) secrets() []string {
-	candidates := []string{inv.sent, inv.env.Getenv("SNAPHOP_MAPS_API_KEY")}
+	candidates := []string{inv.sent, inv.env.Getenv("SNAPHOP_MAPS_API_KEY"), inv.env.Getenv("SNAPHOP_TOKEN")}
 	if inv.found != nil && inv.found.kept != nil {
 		candidates = append(candidates, inv.found.kept.APIKey)
 	}
@@ -851,11 +917,43 @@ func (inv *invocation) transport(failure *mcp.Error, tool string) int {
 	// sees it, with a JSON error: a refusal like the tools' own, and nothing was carried out. Without a
 	// key sent, or without that body, a 401 comes from something else, and says nothing of the key.
 	if failure.Status == http.StatusUnauthorized && inv.header && failure.FromService {
-		inv.report(Problem{
+		problem := Problem{
 			Code:    "API_KEY_INVALID",
 			Message: "The service refused the API key: it is unknown, expired or revoked (" + failure.Message + ").",
 			Hint:    inv.refusalHint("API_KEY_INVALID"),
 			Status:  failure.Status,
+		}
+		if inv.controlPlane() {
+			problem.Message = "The control plane refused the API token: it is unknown, expired or revoked (" + failure.Message + ")."
+			problem.Hint = "Ask the user to create a new API token for the workspace on " + DashboardURL +
+				" (API tokens), and set $SNAPHOP_TOKEN to it. A SnapHop Maps API key does not work here."
+		}
+		inv.report(problem)
+		return exitRefused
+	}
+	// SnapHop Maps' own API and MCP server moved behind the control plane. The answer is the same with or
+	// without a key, and no key is ever redirected, so none is sent anywhere else: the user makes a token.
+	if failure.Code == "API_MOVED" && failure.FromService {
+		detail, _ := json.Marshal(map[string]string{"mcpUrl": ControlPlaneURL, "tokens": DashboardURL})
+		inv.report(Problem{
+			Code:    "API_MOVED",
+			Message: failure.Message,
+			Hint: "SnapHop Maps' MCP server is now at " + ControlPlaneURL + ", and takes an API token instead of a SnapHop Maps API key. " +
+				"Ask the user to create one for the workspace on " + DashboardURL + " (API tokens), set $SNAPHOP_TOKEN to it, and leave out --url, " +
+				"and $SNAPHOP_MAPS_URL if it names " + DefaultURL + ". Do not register again: no SnapHop Maps API key works any more.",
+			Status: failure.Status,
+			Detail: detail,
+		})
+		return exitRefused
+	}
+	// The control plane refuses a token for another workspace, or one without SnapHop Maps' scopes.
+	if (failure.Code == "SCOPE_DENIED" || failure.Code == "WORKSPACE_FORBIDDEN") && failure.FromService {
+		inv.report(Problem{
+			Code:    failure.Code,
+			Message: failure.Message + ".",
+			Hint: "Nothing was carried out. The API token cannot reach SnapHop Maps in its workspace. Ask the user to create one on " +
+				DashboardURL + " with maps:workspace:read, or maps:workspace:write to create, change and publish maps, and set $SNAPHOP_TOKEN to it.",
+			Status: failure.Status,
 		})
 		return exitRefused
 	}
@@ -918,6 +1016,24 @@ var repeatHints = map[string]string{
 	"remove_member":     "It is safe to repeat: MEMBER_NOT_FOUND then means the first request removed them.",
 }
 
+// tokenHint is the next step when SnapHop Maps behind the control plane has no token to take.
+const tokenHint = "Ask the user to create an API token for the workspace on " + DashboardURL +
+	" (API tokens), with maps:workspace:write to create, change and publish maps, and set $SNAPHOP_TOKEN to it. Never put it on the command line or in a file you show."
+
+// movedTools are the tools SnapHop Maps no longer offers behind the control plane, with what to do instead:
+// people, invitations and API tokens are the control plane's, on its dashboard (snaphop-maps ADR 0068).
+// TestTheMovedToolsLeaveThePlatformsTools holds them to the tools left there.
+var movedTools = map[string]string{
+	"register_agent":    "An agent no longer registers itself. " + tokenHint,
+	"replace_key":       "To replace a token, ask the user to create a new one on " + DashboardURL + " (API tokens), set $SNAPHOP_TOKEN to it, and revoke the old one there.",
+	"get_account":       "The token decides the workspace and its scopes; `snaphop-maps credentials` says which token is sent and to where, and " + DashboardURL + " shows the rest.",
+	"invite_person":     "Ask the user to invite the person on " + DashboardURL + " (Team).",
+	"list_invitations":  "The workspace's invitations are on " + DashboardURL + " (Team).",
+	"revoke_invitation": "Ask the user to revoke the invitation on " + DashboardURL + " (Team).",
+	"list_members":      "The workspace's members are on " + DashboardURL + " (Team).",
+	"remove_member":     "Ask the user to remove the person on " + DashboardURL + " (Team).",
+}
+
 // confirmations are the tools the service calls destructive, which run only with --yes: what each
 // would do, and how to confirm it. TestEveryDestructiveCommandNeedsConfirming holds it to the command table.
 var confirmations = map[string]struct{ message, hint string }{
@@ -963,7 +1079,7 @@ func (inv *invocation) refusalHint(code string) string {
 
 // refused reports a tool's refusal as the service gave it, every field included, with this program's
 // next step for its code when it has one, and otherwise the service's own.
-func (inv *invocation) refused(structured json.RawMessage) int {
+func (inv *invocation) refused(structured json.RawMessage, tool string) int {
 	var answer struct {
 		Error map[string]json.RawMessage `json:"error"`
 	}
@@ -972,7 +1088,13 @@ func (inv *invocation) refused(structured json.RawMessage) int {
 		inv.report(Problem{Code: "REFUSED", Message: "The service refused the request.", Detail: structured})
 		return exitRefused
 	}
-	if hint := inv.refusalHint(code); hint != "" {
+	hint := inv.refusalHint(code)
+	if moved, ok := movedTools[tool]; ok && code == "UNKNOWN_TOOL" {
+		// A server that took this tool away: SnapHop Maps behind the control plane.
+		hint = "This service has no " + tool + " tool: SnapHop Maps behind the control plane manages accounts, members, invitations and API tokens on " +
+			DashboardURL + ". " + moved
+	}
+	if hint != "" {
 		answer.Error["hint"], _ = json.Marshal(hint)
 	}
 	document, _ := json.Marshal(answer)
@@ -980,9 +1102,18 @@ func (inv *invocation) refused(structured json.RawMessage) int {
 	return exitRefused
 }
 
-// rpcCommand is a command that sends one MCP method with no key and prints its result.
+// rpcCommand is a command that sends one MCP method and prints its result. It sends no key, except to
+// SnapHop Maps behind the control plane, which answers nothing without a token.
 func rpcCommand(method string) func(*invocation) int {
 	return func(inv *invocation) int {
+		key := ""
+		if inv.controlPlane() {
+			// The token comes from the environment or a flag, and is sent even when the file cannot be read.
+			if choice, _ := inv.key(); choice.key != "" {
+				inv.choice, key = choice, choice.key
+				inv.sent, inv.header = key, true
+			}
+		}
 		var params any = map[string]any{}
 		if method == "initialize" {
 			params = map[string]any{
@@ -993,7 +1124,7 @@ func rpcCommand(method string) func(*invocation) int {
 		}
 		ctx, cancel := inv.deadline()
 		defer cancel()
-		result, failure := inv.client().Call(ctx, method, params, "")
+		result, failure := inv.client().Call(ctx, method, params, key)
 		if failure != nil {
 			return inv.transport(failure, "")
 		}
@@ -1010,7 +1141,8 @@ func runCredentials(inv *invocation) int {
 		return inv.fail("CREDENTIALS_UNREADABLE", err.Error()+".", "Fix or move the file, or give another with --credentials.")
 	}
 	inv.choice = choice
-	answer := map[string]any{"url": inv.service, "path": choice.path, "keySource": choice.source, "sendsKeptKey": choice.sendsKept(), "account": nil}
+	answer := map[string]any{"url": inv.service, "endpoint": inv.endpoint(), "controlPlane": inv.controlPlane(), "path": choice.path,
+		"keySource": choice.source, "sendsKeptKey": choice.sendsKept(), "account": nil}
 	if choice.kept != nil {
 		account := *choice.kept
 		account.APIKey = ""

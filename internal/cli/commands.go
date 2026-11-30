@@ -35,7 +35,10 @@ type command struct {
 	NeedsKey    bool       `json:"needsApiKey"`
 	ReadOnly    bool       `json:"readOnly"`
 	Destructive bool       `json:"destructive"`
-	Example     string     `json:"example"`
+	// LegacyOnly is a command whose tool SnapHop Maps offers only to its own API keys, at
+	// https://maps.snaphop.ai, and not behind the control plane, where it is refused before anything is sent.
+	LegacyOnly bool   `json:"legacyOnly"`
+	Example    string `json:"example"`
 	// run is a command that is no tool call.
 	run func(*invocation) int
 	// offline is a command that reaches no service, and so reads neither --url nor --timeout.
@@ -294,7 +297,7 @@ func commands() []*command {
 			Description: "Calls one tool of the service by its MCP name with --args as its arguments, and answers as the " +
 				"named commands do, keeping a key that register_agent or replace_key returns. For a tool this build " +
 				"has no command for yet; `snaphop-maps tools` lists them all. It sends the key as the named commands do, " +
-				"except to register_agent.",
+				"except to register_agent, and refuses the tools SnapHop Maps has not behind the control plane as they do.",
 			Flags:   []flagSpec{argsFlag, yesFlag, noSaveFlag, overwriteFlag},
 			Example: `snaphop-maps call get_map --args '{"id": "MAP_ID"}'`,
 			run:     runCall,
@@ -345,7 +348,8 @@ func commands() []*command {
 			Name: "credentials", ReadOnly: true,
 			Summary: "Show which key would be used, never the key itself",
 			Description: "Answers where the credentials file is, which key a command would send and where it comes from " +
-				"(flag, environment or file), and the kept account's key id, expiry and ids. The key itself is never shown.",
+				"(flag, token for $SNAPHOP_TOKEN, environment for $SNAPHOP_MAPS_API_KEY, or file), the service's MCP endpoint, " +
+				"whether it is SnapHop Maps behind the control plane, and the kept account's key id, expiry and ids. The key itself is never shown.",
 			Example: "snaphop-maps credentials",
 			run:     runCredentials,
 		},
@@ -378,6 +382,12 @@ func commands() []*command {
 		if cmd.Flags == nil {
 			cmd.Flags = []flagSpec{} // an empty list in the schema, not null
 		}
+		if _, moved := movedTools[cmd.Tool]; moved {
+			cmd.LegacyOnly = true
+			cmd.Description += " Only with a SnapHop Maps API key, at " + DefaultURL + ": behind the control plane, at " + ControlPlaneURL +
+				", there is no such tool, and the command is refused before anything is sent (MOVED_TO_DASHBOARD). People, invitations and API tokens are then managed on " +
+				DashboardURL + "."
+		}
 	}
 	return table
 }
@@ -385,9 +395,9 @@ func commands() []*command {
 // globalFlags are taken by every command.
 var globalFlags = []flagSpec{
 	{Name: "url", Kind: kindString,
-		Description: "The SnapHop Maps service. Defaults to $SNAPHOP_MAPS_URL, then https://maps.snaphop.ai. Plain http is refused except to this machine."},
+		Description: "The SnapHop Maps service. Defaults to $SNAPHOP_MAPS_URL, then " + ControlPlaneURL + " when $SNAPHOP_TOKEN is set, then " + DefaultURL + ". An address with a path, such as " + ControlPlaneURL + ", is the MCP server itself; a bare one is a SnapHop Maps plane, whose MCP server is at /mcp. Plain http is refused except to this machine."},
 	{Name: "api-key", Kind: kindString,
-		Description: "The API key to send. Defaults to $SNAPHOP_MAPS_API_KEY when --url is the environment's service and the kept key did not replace it, then the key kept for --url in the credentials file. A flag is visible to other processes; prefer the file or the environment."},
+		Description: "The API key or API token to send. Defaults to $SNAPHOP_TOKEN, then $SNAPHOP_MAPS_API_KEY, each when --url is the environment's service for it, and the API key only when the kept key did not replace it, then the key kept for --url in the credentials file. A flag is visible to other processes; prefer the environment or the file."},
 	{Name: "credentials", Kind: kindString,
 		Description: "The credentials file. Defaults to $SNAPHOP_MAPS_CREDENTIALS, then snaphop-maps/credentials.json in the user's configuration directory."},
 	{Name: "timeout", Kind: kindDuration,
@@ -403,6 +413,7 @@ type environmentVariable struct {
 
 var environment = []environmentVariable{
 	{"SNAPHOP_MAPS_URL", "The service, when --url is not given."},
+	{"SNAPHOP_TOKEN", "A SnapHop API token from " + DashboardURL + ", sh_ and the rest, scoped to one workspace. Sent as an Authorization bearer header before $SNAPHOP_MAPS_API_KEY, and only to $SNAPHOP_MAPS_URL's service, or " + ControlPlaneURL + " when that is not set, which it also makes the default service: never to another that --url names."},
 	{"SNAPHOP_MAPS_API_KEY", "The API key, when --api-key is not given. It takes precedence over the credentials file unless the key kept there replaced it, and is only sent to $SNAPHOP_MAPS_URL's service, or the default when that is not set: never to another that --url names."},
 	{"SNAPHOP_MAPS_CREDENTIALS", "The credentials file, when --credentials is not given."},
 }

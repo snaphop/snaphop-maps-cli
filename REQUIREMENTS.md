@@ -25,11 +25,16 @@ SnapHop Maps' MCP server. [Traceability](docs/requirements-traceability.md) conn
 
 ## 3. Credentials and transport
 
-- **CLI-06:** Resolve credentials from an explicit flag, the environment or the per-service credentials file.
-  Bind environment and kept keys to their service addresses, redact keys from diagnostics, require HTTPS except
+- **CLI-06:** Resolve credentials from an explicit flag, the environment (a control plane token in `$SNAPHOP_TOKEN`
+  before a SnapHop Maps key) or the per-service credentials file. Bind environment tokens and keys and kept keys to
+  their service addresses, send no `Origin`, redact keys from diagnostics, require HTTPS except
   loopback HTTP, dial `localhost` at a loopback address, and follow no redirects. Caller-supplied `apiKey` in
   `--args` stays an argument. Never read the credentials file as a tool's arguments, and never advise registering
   again on a 401 the service did not write.
+- **CLI-10:** Reach SnapHop Maps behind the control plane ([ADR 0012](docs/decisions/0012-reach-maps-behind-the-control-plane.md)):
+  `$SNAPHOP_TOKEN` makes `https://mcp.snaphop.ai/maps` the default service, an address with a path is the MCP server
+  itself, the tools that moved to the dashboard are refused before sending, and `API_MOVED` says where to go
+  without sending anything elsewhere.
 - **CLI-07:** Keep keys privately, atomically and under a bounded lock on supported systems. Make a file others may
   read private when it is read, and warn. When saving is enabled, preflight storage before
   issuing a key and keep it before printing it. With `--no-save`, the answer is its only copy. Registration needs `--overwrite` to replace a kept account;

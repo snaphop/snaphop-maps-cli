@@ -7,7 +7,8 @@ of the service's stateless Streamable HTTP MCP endpoint, not a second map implem
 
 - `cmd/snaphop-maps/`: entry point, version and process exit handling.
 - `internal/cli/`: command table, argument parsing, help and schema, key selection, diagnostics and command orchestration.
-- `internal/mcp/`: JSON-RPC requests to `/mcp`, bounded response reading, structured results and transport errors.
+- `internal/mcp/`: JSON-RPC requests to the MCP endpoint (`/mcp` on a SnapHop Maps plane, or
+  `https://mcp.snaphop.ai/maps` behind the control plane, [ADR 0012](decisions/0012-reach-maps-behind-the-control-plane.md)), bounded response reading, structured results and transport errors.
 - `internal/credentials/`: per-service accounts, replacement history, permission repair and platform-specific file
   locking.
 - `internal/atomicfile/`: complete file replacement and confined writes used by credentials and skill installation.
