@@ -5,6 +5,8 @@ section with a `### Security` subsection is a security release, and its notes sa
 
 ## Unreleased
 
+## 0.8.0 — 2026-12-01
+
 ### Added
 
 - `$SNAPHOP_TOKEN` takes a SnapHop API token, which a workspace's owner or admin creates on
