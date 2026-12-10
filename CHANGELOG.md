@@ -5,6 +5,13 @@ section with a `### Security` subsection is a security release, and its notes sa
 
 ## Unreleased
 
+### Security
+
+- The command line is built with Go 1.27.5, which fixes six standard-library vulnerabilities: GO-2026-7037,
+  GO-2026-7049 and GO-2026-7051 in `net/http`, GO-2026-7052 in its HTTP/2, GO-2026-7039 in `mime/multipart` and
+  GO-2026-7038 in `encoding/json`. go.mod names the exact Go every release is built with, so the next one has the
+  fixes.
+
 ## 0.8.0 — 2026-12-01
 
 ### Added
